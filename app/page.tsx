@@ -10,6 +10,7 @@ import { isAccountChange, restoredTab } from "./session-navigation";
 import { syncPushSubscription } from "./push-client";
 import { LoadingScreen, LoadingStatus } from "./loading-state";
 import { AppearanceSelector } from "./appearance";
+import { MembershipRenewal } from "./membership-renewal";
 import { sessionDisplayOrder, sortTeamMembersBySession } from "./team-member-order";
 import { sortGoalCategories } from "./goal-order";
 import { AppInfoTrigger } from "./app-info";
@@ -2359,6 +2360,7 @@ export default function Home() {
     return (
       <PhoneShell>
         <ApprovalScreen profile={profile} onRefresh={() => loadProfile(session)} onSignOut={signOut} />
+        <MembershipRenewal key={profile.id} userId={profile.id} showButton />
       </PhoneShell>
     );
   }
@@ -2424,6 +2426,7 @@ export default function Home() {
                   />
                 )}
 
+                <MembershipRenewal key={profile.id} userId={profile.id} showButton={activeTab === "my"} />
                 {activeTab === "my" && (
                   <MyPageTab
                     profile={profile}
@@ -2545,6 +2548,7 @@ function PrivacyConsentAgreement({
           <div>
             <dt className="font-semibold text-slate-800">보유 기간</dt>
             <dd>가입일부터 해당 학년도 겨울공연 종료 후 30일까지</dd>
+            <dd>다음 학년도 활동을 희망하고 별도 연장 동의한 경우에는 개정 안내에 명시된 기간까지 보유합니다.</dd>
           </div>
           <div>
             <dt className="font-semibold text-slate-800">동의 거부 안내</dt>
