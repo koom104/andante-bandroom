@@ -145,10 +145,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "관리자 계정은 이 기능으로 리셋할 수 없습니다." }, { status: 400 });
   }
 
-  if (requesterProfile.role === "manager" && targetProfile.role !== "member") {
-    return NextResponse.json({ error: "집기 계정은 일반 부원의 비밀번호만 리셋할 수 있습니다." }, { status: 403 });
-  }
-
   const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString();
   const { data: recentReset, error: recentResetError } = await adminClient
     .from("audit_logs")

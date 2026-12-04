@@ -695,12 +695,12 @@ set search_path = public
 as $$
 begin
   if old.role is distinct from new.role and auth.uid() is not null then
-    if old.role = 'admin' then
+    if old.role = 'admin' or new.role = 'admin' then
       raise exception '최고 관리자 계정의 등급은 앱에서 변경할 수 없습니다.';
     end if;
 
-    if not public.is_super_admin(auth.uid()) then
-      raise exception '최고 관리자만 집기 권한을 변경할 수 있습니다.';
+    if not public.is_admin(auth.uid()) then
+      raise exception '집기 권한을 변경하려면 관리 권한이 필요합니다.';
     end if;
   end if;
 
@@ -724,6 +724,11 @@ begin
     and not public.is_super_admin(auth.uid())
     and old.role in ('admin', 'manager')
     and old.id <> auth.uid()
+    and not (
+      old.role = 'manager' and new.role = 'member'
+      and public.is_admin(auth.uid())
+      and (to_jsonb(old) - 'role') = (to_jsonb(new) - 'role')
+    )
   then
     raise exception '상위 관리 계정은 최고 관리자만 변경할 수 있습니다.';
   end if;
@@ -731,6 +736,34 @@ begin
   return new;
 end;
 $$;
+
+create or replace function public.set_staff_role(p_profile_id uuid, p_role text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.is_admin(auth.uid()) then
+    raise exception '집기 권한을 변경하려면 관리 권한이 필요합니다.';
+  end if;
+  if p_role is null or p_role not in ('member', 'manager') then
+    raise exception '변경할 수 없는 등급입니다.';
+  end if;
+
+  update public.profiles
+  set role = p_role
+  where id = p_profile_id and status = 'approved'
+    and role in ('member', 'manager') and role <> p_role;
+  if not found then
+    raise exception '권한을 변경할 수 없는 계정입니다.';
+  end if;
+
+  insert into public.audit_logs (actor_id, action, target_type, target_id, reason)
+  values (auth.uid(), 'set_staff_role', 'profile', p_profile_id, p_role);
+end;
+$$;
+
+revoke all on function public.set_staff_role(uuid, text) from public, anon;
+grant execute on function public.set_staff_role(uuid, text) to authenticated;
 
 create or replace function public.get_member_directory()
 returns table (
@@ -1152,7 +1185,7 @@ $$;
 
 drop function if exists public.get_team_rehearsal_totals();
 
-create function public.get_team_rehearsal_totals()
+create or replace function public.get_team_rehearsal_totals()
 returns table (
   team_id uuid,
   total_duration numeric,
@@ -1163,20 +1196,12 @@ stable
 security definer
 set search_path = public
 as $$
-  with tracking_window as (
-    select coalesce(
-      (select count_from_date from public.rehearsal_tracking_settings where id = 1),
-      date '1970-01-01'
-    ) as count_from_date
-  ),
-  relevant_bookings as (
+  with relevant_bookings as (
     select b.id, b.team_id, b.duration
     from public.bookings b
-    cross join tracking_window tw
     where b.status = 'confirmed'
       and b.booking_type = 'rehearsal'
       and b.booking_date < current_date
-      and b.booking_date >= tw.count_from_date
   ),
   booking_totals as (
     select relevant_bookings.team_id, sum(relevant_bookings.duration)::numeric as total_duration
@@ -1222,8 +1247,8 @@ as $$
 declare
   next_count_from_date date := current_date + 1;
 begin
-  if not public.is_super_admin(auth.uid()) then
-    raise exception '최고 관리자만 합주시간을 초기화할 수 있습니다.';
+  if not public.is_admin(auth.uid()) then
+    raise exception '순위를 초기화하려면 관리 권한이 필요합니다.';
   end if;
 
   insert into public.rehearsal_tracking_settings (id, count_from_date, updated_by, updated_at)
@@ -1239,6 +1264,31 @@ begin
   return next_count_from_date;
 end;
 $$;
+
+create or replace function public.get_my_total_rehearsal_duration()
+returns numeric
+language sql stable security definer set search_path = public
+as $$
+  select (count(*) * 0.5)::numeric
+  from public.booking_attendance_slots bas
+  join public.bookings b on b.id = bas.booking_id
+  where bas.user_id = auth.uid()
+    and public.is_approved(auth.uid())
+    and b.status = 'confirmed'
+    and b.booking_type = 'rehearsal'
+    and b.booking_date < current_date;
+$$;
+
+-- New UI calls this only after the independent team and lifetime totals exist.
+create or replace function public.reset_rehearsal_leaderboard()
+returns date
+language sql security invoker set search_path = public
+as $$ select public.reset_rehearsal_tracking(); $$;
+
+revoke all on function public.get_my_total_rehearsal_duration() from public, anon;
+revoke all on function public.reset_rehearsal_leaderboard() from public, anon;
+grant execute on function public.get_my_total_rehearsal_duration() to authenticated;
+grant execute on function public.reset_rehearsal_leaderboard() to authenticated;
 
 create or replace function public.create_booking(
   p_team_id uuid,
@@ -1449,8 +1499,8 @@ declare
   group_duration numeric;
   date_day text;
 begin
-  if not public.is_super_admin(auth.uid()) then
-    raise exception '최고 관리자만 동아리방 사용 제한을 등록할 수 있습니다.';
+  if not public.is_admin(auth.uid()) then
+    raise exception '동아리방 사용 제한을 등록하려면 관리 권한이 필요합니다.';
   end if;
 
   if p_day not in ('월', '화', '수', '목', '금', '토', '일') then
@@ -1561,7 +1611,7 @@ as $$
   ) active_subscription on true
   where p.status = 'approved'
     and p.role <> 'admin'
-    and public.is_super_admin(auth.uid())
+    and public.is_admin(auth.uid())
   order by p.cohort asc, p.name asc;
 $$;
 
@@ -1741,8 +1791,8 @@ begin
     return target_booking.id;
   end if;
 
-  if target_booking.booking_type = 'room_block' and not public.is_super_admin(auth.uid()) then
-    raise exception '최고 관리자만 동아리방 사용 제한을 취소할 수 있습니다.';
+  if target_booking.booking_type = 'room_block' and not public.is_admin(auth.uid()) then
+    raise exception '동아리방 사용 제한을 취소하려면 관리 권한이 필요합니다.';
   end if;
 
   if target_booking.booking_type <> 'room_block'

@@ -215,10 +215,6 @@ function canUseAdminTab(profile?: Profile | null) {
   return profile?.status === "approved" && (profile.role === "admin" || profile.role === "manager");
 }
 
-function isSuperAdmin(profile?: Profile | null) {
-  return profile?.status === "approved" && profile.role === "admin";
-}
-
 function profileRoleLabel(role: Role) {
   if (role === "admin") {
     return "최고 관리자";
@@ -835,6 +831,7 @@ export default function Home() {
   const [rehearsalByUser, setRehearsalByUser] = useState<Record<string, string[]>>({});
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [rehearsalLeaderboardRows, setRehearsalLeaderboardRows] = useState<RehearsalRankRow[]>([]);
+  const [myRehearsalDuration, setMyRehearsalDuration] = useState<number | null>(null);
   const [teamRehearsalTotals, setTeamRehearsalTotals] = useState<Record<string, TeamRehearsalTotal>>({});
   const [pushSubscriptionStatuses, setPushSubscriptionStatuses] = useState<PushSubscriptionStatus[]>([]);
   const [selectedTeamId, setSelectedTeamId] = useState("");
@@ -964,7 +961,7 @@ export default function Home() {
         .order("start_time", { ascending: true }),
       supabase.from("rehearsal_goal_categories").select("id,name,created_at").order("name", { ascending: true }),
       supabase.from("club_room_status").select("is_open,updated_by,updated_at").eq("id", 1).maybeSingle(),
-      isSuperAdmin(profile)
+      canUseAdminTab(profile)
         ? supabase.rpc("get_push_subscription_status")
         : Promise.resolve({ data: [], error: null }),
     ]);
@@ -1100,7 +1097,7 @@ export default function Home() {
         song: team.song,
         color: palette.color,
         accent: palette.accent,
-        leaderId: leaderRow?.user_id ?? members[0]?.id ?? "",
+        leaderId: leaderRow?.user_id ?? "",
         members: sortTeamMembersBySession(members),
         busy: Object.fromEntries(members.map((member) => [member.id, scheduleMap[member.id] ?? []])),
       };
@@ -1147,7 +1144,7 @@ export default function Home() {
         teamId: booking.team_id ?? "",
         teamName: bookingType === "room_block" ? "동아리방 사용 제한" : team?.name ?? "삭제된 팀",
         teamSong: team?.song ?? "",
-        leaderName: bookingType === "room_block" ? "최고 관리자" : leader?.name ?? "-",
+        leaderName: bookingType === "room_block" ? "최고 관리자" : leader?.name ?? "미지정",
         leaderRole: leader?.role,
         memberCount: team?.members.length ?? 0,
         bookingDate: booking.booking_date,
@@ -1230,9 +1227,10 @@ export default function Home() {
         return;
       }
 
-      const [leaderboardResult, teamTotalsResult] = await Promise.all([
+      const [leaderboardResult, teamTotalsResult, myTotalResult] = await Promise.all([
         supabase.rpc("get_rehearsal_leaderboard"),
         supabase.rpc("get_team_rehearsal_totals"),
+        supabase.rpc("get_my_total_rehearsal_duration"),
       ]);
       const leaderboardError = leaderboardResult.error ? getErrorMessage(leaderboardResult.error) : "";
       const teamTotalsError = teamTotalsResult.error ? getErrorMessage(teamTotalsResult.error) : "";
@@ -1280,6 +1278,7 @@ export default function Home() {
       );
 
       setRehearsalLeaderboardRows(nextLeaderboardRows);
+      if (!myTotalResult.error) setMyRehearsalDuration(Number(myTotalResult.data) || 0);
       setTeamRehearsalTotals(nextTeamTotals);
       rehearsalStatsCacheRef.current = { profileId: profile.id, loadedAt: Date.now() };
     },
@@ -1366,6 +1365,7 @@ export default function Home() {
         setDateOverrideByUser({});
         setRehearsalByUser({});
         setRehearsalLeaderboardRows([]);
+        setMyRehearsalDuration(null);
         setTeamRehearsalTotals({});
         rehearsalStatsCacheRef.current = { profileId: "", loadedAt: 0 };
         setPushSubscriptionStatuses([]);
@@ -1441,7 +1441,7 @@ export default function Home() {
   }, [activeTab, profile?.status, refreshRehearsalStats]);
 
   const selectedTeam = teams.find((team) => team.id === selectedTeamId) ?? teams[0] ?? null;
-  const visibleTabs = [...baseTabs, ...(canUseAdminTab(profile) ? [adminTab] : []), { id: "recap" as const, label: "리캡", short: "♪" }];
+  const visibleTabs = [...baseTabs, { id: "recap" as const, label: "리캡", short: "♪" }, ...(canUseAdminTab(profile) ? [adminTab] : [])];
   useEffect(() => {
     if (profile && activeTab === "admin" && !canUseAdminTab(profile)) {
       const timeout = window.setTimeout(() => setActiveTab("booking"), 0);
@@ -2053,8 +2053,8 @@ export default function Home() {
   }
 
   async function createRoomBlocks(date: string, reason: string, times: string[]) {
-    if (!isSuperAdmin(profile)) {
-      throw new Error("최고 관리자만 동아리방 사용 제한을 등록할 수 있습니다.");
+    if (!canUseAdminTab(profile)) {
+      throw new Error("동아리방 사용 제한을 등록하려면 관리 권한이 필요합니다.");
     }
 
     const bookingGroups = groupBookingTimes(times);
@@ -2101,8 +2101,8 @@ export default function Home() {
   }
 
   async function updateProfileRole(profileId: string, nextRole: "member" | "manager") {
-    if (!isSuperAdmin(profile)) {
-      setStatus("최고 관리자만 집기 권한을 변경할 수 있습니다.");
+    if (!canUseAdminTab(profile)) {
+      setStatus("집기 권한을 변경하려면 관리 권한이 필요합니다.");
       return;
     }
 
@@ -2117,7 +2117,7 @@ export default function Home() {
       return;
     }
 
-    const { error } = await supabase.from("profiles").update({ role: nextRole }).eq("id", profileId);
+    const { error } = await supabase.rpc("set_staff_role", { p_profile_id: profileId, p_role: nextRole });
 
     if (error) {
       setStatus(getErrorMessage(error));
@@ -2155,17 +2155,17 @@ export default function Home() {
   }
 
   async function resetRehearsalTracking() {
-    if (!isSuperAdmin(profile)) {
-      throw new Error("최고 관리자만 합주시간을 초기화할 수 있습니다.");
+    if (!canUseAdminTab(profile)) {
+      throw new Error("순위를 초기화하려면 관리 권한이 필요합니다.");
     }
 
-    const { data, error } = await supabase.rpc("reset_rehearsal_tracking");
+    const { data, error } = await supabase.rpc("reset_rehearsal_leaderboard");
 
     if (error) {
-      throw new Error(getErrorMessage(error));
+      throw new Error(error.code === "PGRST202" ? "순위 초기화용 DB 업데이트가 먼저 필요합니다." : getErrorMessage(error));
     }
 
-    setStatus("합주시간을 초기화했어요. 내일 이후 합주부터 다시 누적됩니다.");
+    setStatus("합주 시간 순위만 초기화했어요. 내일부터의 합주가 순위에 반영됩니다.");
     await refreshData();
     await refreshRehearsalStats(true);
     return data as string;
@@ -2437,6 +2437,7 @@ export default function Home() {
                     approvedProfiles={approvedProfiles}
                     reservations={reservations}
                     rehearsalLeaderboardRows={rehearsalLeaderboardRows}
+                    myRehearsalDuration={myRehearsalDuration}
                     ownBusy={busyByUser[profile.id] ?? []}
                     busyByUser={busyByUser}
                     dateBusyByUser={dateBusyByUser}
@@ -3227,7 +3228,7 @@ function CalendarTab({ reservations, ownTeamIds, allTeams }: {
         return {
           id: String(row.booking_id ?? row.id), teamId,
           teamName: bookingType === "room_block" ? "사용 제한" : String(row.team_name ?? team?.name ?? "삭제된 팀"),
-          teamSong: goal, leaderName: existing?.leaderName ?? leader?.name ?? "-", leaderRole: existing?.leaderRole ?? leader?.role, memberCount: team?.members.length ?? 0,
+          teamSong: goal, leaderName: existing?.leaderName ?? leader?.name ?? "미지정", leaderRole: existing?.leaderRole ?? leader?.role, memberCount: team?.members.length ?? 0,
           bookingDate: String(row.booking_date), day: dateToDay(String(row.booking_date)),
           start: String(row.start_time), duration: Number(row.duration), purpose: goal,
           status: "confirmed", location: row.booking_location === "external" ? "external" : "club_room", bookingType,
@@ -3712,6 +3713,7 @@ function MyPageTab({
   approvedProfiles,
   reservations,
   rehearsalLeaderboardRows,
+  myRehearsalDuration,
   ownBusy,
   busyByUser,
   dateBusyByUser,
@@ -3730,6 +3732,7 @@ function MyPageTab({
   approvedProfiles: Profile[];
   reservations: Reservation[];
   rehearsalLeaderboardRows: RehearsalRankRow[];
+  myRehearsalDuration: number | null;
   ownBusy: string[];
   busyByUser: Record<string, string[]>;
   dateBusyByUser: Record<string, Record<string, string[]>>;
@@ -3760,11 +3763,11 @@ function MyPageTab({
     const currentRow = rehearsalLeaderboardRows.find((row) => row.userId === profile.id);
 
     return {
-      totalDuration: currentRow?.totalDuration ?? 0,
+      totalDuration: myRehearsalDuration ?? currentRow?.totalDuration ?? 0,
       rank: currentRow?.rank ?? null,
       rankedCount: rehearsalLeaderboardRows.length,
     };
-  }, [profile.id, rehearsalLeaderboardRows]);
+  }, [profile.id, rehearsalLeaderboardRows, myRehearsalDuration]);
   const rehearsalLeaderboard = useMemo(() => rehearsalLeaderboardRows.slice(0, 10), [rehearsalLeaderboardRows]);
   const rehearsalRank = rehearsalStats.rank ? `${rehearsalStats.rank}위 / ${rehearsalStats.rankedCount}명` : "-";
   const dateHasOverride = dateOverrideDates.includes(scheduleDate);
@@ -4337,7 +4340,7 @@ function TeamTab({
                     </div>
                   </div>
                   <p className="mt-2 text-xs font-semibold text-[#be3d33]">
-                    팀장 {leaderProfile?.name ?? "-"} · {leaderProfile?.role ?? "-"}
+                    팀장 {leaderProfile ? `${leaderProfile.name} · ${leaderProfile.role}` : "미지정"}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {team.members.map((member) => (
@@ -4685,7 +4688,9 @@ function AdminTab({
   const [showsRehearsalResetConfirmation, setShowsRehearsalResetConfirmation] = useState(false);
   const [isResettingRehearsalTracking, setIsResettingRehearsalTracking] = useState(false);
   const [rehearsalResetMessage, setRehearsalResetMessage] = useState("");
-  const roleEditableProfiles = approvedProfiles.filter((profile) => profile.role !== "admin");
+  const roleEditableProfiles = approvedProfiles
+    .filter((profile) => profile.role !== "admin")
+    .sort((left, right) => Number(right.role === "manager") - Number(left.role === "manager"));
   const selectedRoleProfile = roleEditableProfiles.find((profile) => profile.id === managerTargetId) ?? null;
 
   async function submitGoalCategory() {
@@ -4705,7 +4710,7 @@ function AdminTab({
     try {
       await resetRehearsalTracking();
       setShowsRehearsalResetConfirmation(false);
-      setRehearsalResetMessage("초기화가 완료되었습니다. 내일 이후 합주부터 다시 누적됩니다.");
+      setRehearsalResetMessage("순위 집계만 초기화했습니다. 내일부터의 합주가 순위에 반영됩니다.");
     } catch (error) {
       setRehearsalResetMessage(getErrorMessage(error));
     } finally {
@@ -4723,7 +4728,7 @@ function AdminTab({
         </p>
       </MobilePanel>
 
-      {isSuperAdmin(currentProfile) && (
+      {canUseAdminTab(currentProfile) && (
         <>
           <AdminRoomBlockPanel reservations={reservations} onCreate={createRoomBlocks} />
           <PushSubscriptionStatusPanel statuses={pushSubscriptionStatuses} />
@@ -4766,9 +4771,9 @@ function AdminTab({
             </div>
           </MobilePanel>
 
-          <MobilePanel title="합주시간 초기화">
+          <MobilePanel title="합주 시간 순위 초기화">
             <p className="text-xs leading-5 text-slate-600">
-              예약과 시간표는 유지하고, 오늘까지의 개인·팀 합주시간과 순위만 집계에서 제외합니다.
+              오늘까지의 합주시간을 순위 집계에서만 제외합니다. 개인 누적시간, 팀별 합주시간, 리캡은 그대로 유지됩니다.
             </p>
             {rehearsalResetMessage && (
               <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600">{rehearsalResetMessage}</p>
@@ -4782,11 +4787,11 @@ function AdminTab({
                 }}
                 className="mt-3 h-10 w-full rounded-lg border border-[#ff665a] bg-white text-sm font-semibold text-[#be3d33]"
               >
-                합주시간 초기화
+                합주 시간 순위 초기화
               </button>
             ) : (
               <div className="mt-3 rounded-lg bg-[#fff0eb] p-3">
-                <p className="text-xs font-semibold leading-5 text-[#9f3029]">정말 초기화할까요? 실행 후 이전 누적시간은 화면에 다시 표시되지 않습니다.</p>
+                <p className="text-xs font-semibold leading-5 text-[#9f3029]">순위를 초기화할까요? 기존 합주 기록은 삭제되지 않습니다.</p>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -5736,7 +5741,7 @@ function TeamSearchPicker({
               <span className="min-w-0">
                 <span className="block truncate font-semibold">{team.name}</span>
                 <span className={`mt-0.5 block truncate text-xs ${isSelected ? "text-white/75" : "text-slate-500"}`}>
-                  {team.song} · 팀장 {leader?.name ?? "-"}
+                  {team.song} · 팀장 {leader?.name ?? "미지정"}
                 </span>
               </span>
               <span className={`h-3 w-3 shrink-0 rounded-sm ${team.color}`} />

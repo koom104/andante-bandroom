@@ -20,6 +20,9 @@ overrides:
   "source-map-js@>=1.0.0 <1.2.2": 1.2.2
   "zod@>=4.0.0 <4.6.6": 4.6.6
   "satori@>=0.0.27 <0.33.5": 0.33.5
-  "minimatch@>=9.0.0 <11.0.1": 11.0.1
+  "minimatch@>=9.0.0 <11.0.8": 11.0.8
+  "cross-spawn@>=7.0.0 <7.1.0": 7.1.0
+  "ws@>=8.0.0 <8.23.0": 8.23.0
+  "terser@>=5.0.0 <5.51.3": 5.51.3
 patchedDependencies:
   braces@3.0.3: patches/braces@3.0.3.patch

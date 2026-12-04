@@ -11,9 +11,13 @@ begin
   if not exists (select 1 from public.membership_renewal_2027_rollout where started_at < timestamptz '2027-02-26 00:00:00+09') then
     raise exception 'The renewal notice was not initialized before the cutoff';
   end if;
-  select array(select user_id from public.membership_renewal_2027 where accepted_at is null)
+  select array(select user_id from public.membership_renewal_2027 where accepted_at is null and accepted_v2_at is null)
   into target_ids;
   raise notice 'Non-renewed accounts: %', cardinality(target_ids);
+  raise notice 'Teams that will have no leader: %', (
+    select count(distinct team_id) from public.team_members
+    where is_leader and user_id = any(target_ids)
+  );
   if not apply_purge then return; end if;
   if clock_timestamp() < timestamptz '2027-02-26 00:00:00+09' then
     raise exception 'The renewal deadline has not passed';
@@ -27,25 +31,8 @@ begin
     raise exception 'Confirm a retained, usable top-level administrator before proceeding';
   end if;
 
-  -- Retain shared bookings and assign a replacement where a retained member exists.
-  with replacements as (
-    select distinct on (candidate.team_id) candidate.team_id, candidate.user_id
-    from public.team_members leader
-    join public.team_members candidate on candidate.team_id = leader.team_id
-    join public.profiles p on p.id = candidate.user_id
-    where leader.is_leader and leader.user_id = any(target_ids)
-      and not (candidate.user_id = any(target_ids))
-      and p.status = 'approved'
-    order by candidate.team_id, candidate.created_at, candidate.user_id
-  ), cleared as (
-    update public.team_members set is_leader = false
-    where is_leader and user_id = any(target_ids)
-    returning team_id
-  )
-  update public.team_members m set is_leader = true
-  from replacements r join cleared c on c.team_id = r.team_id
-  where m.team_id = r.team_id and m.user_id = r.user_id;
-
+  -- Account deletion cascades through memberships. Keep teams and shared bookings
+  -- as-is, and do not grant leader permissions to a replacement.
   update public.profiles set approved_by = null where approved_by = any(target_ids);
   update public.teams set created_by = null where created_by = any(target_ids);
   update public.rehearsal_goal_categories set created_by = null where created_by = any(target_ids);
